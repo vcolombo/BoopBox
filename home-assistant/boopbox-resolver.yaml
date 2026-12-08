@@ -1,0 +1,69 @@
+# BoopBox HA resolver (draft) - import as an automation, or paste into automations.yaml.
+# Requires the three helpers listed in home-assistant/README.md.
+
+alias: BoopBox Resolver (draft)
+description: 'Fork draft resolver for vcolombo/BoopBox: answers boops per server/docs/mqtt.md. Slug map lives in
+  variables; media served from HA www/boopbox as /local/boopbox/<file>; base URL from input_text.boopbox_media_base_url.'
+mode: queued
+max: 10
+trigger:
+- platform: mqtt
+  topic: boopbox/+/boop
+variables:
+  device_id: '{{ trigger.topic.split(''/'')[1] }}'
+  boop_id: '{{ trigger.payload_json.id | default('''') }}'
+  slug: '{{ trigger.payload_json.slug | default('''') }}'
+  uid: '{{ trigger.payload_json.uid | default('''') }}'
+  proto_v: '{{ trigger.payload_json.v | default(0) }}'
+  base: '{{ states(''input_text.boopbox_media_base_url'') }}'
+  slug_map:
+    boop/beep-test:
+      file: beep-test.mp3
+      title: Bring-up beep test
+action:
+- service: input_text.set_value
+  target:
+    entity_id: input_text.boopbox_last_boop
+  data:
+    value: '{{ slug }} · uid {{ uid }} · boop {{ boop_id }} · {{ now().strftime(''%H:%M:%S'') }}'
+- choose:
+  - conditions:
+    - condition: template
+      value_template: '{{ (proto_v | int) != 1 }}'
+    sequence:
+    - service: mqtt.publish
+      data:
+        topic: boopbox/{{ device_id }}/error
+        payload: '{{ {''v'': 1, ''boop'': {''id'': boop_id, ''slug'': slug}, ''code'': ''unsupported_version'',
+          ''message'': ''resolver speaks protocol v1''} | to_json }}'
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.boopbox_last_answer
+      data:
+        value: error unsupported_version -> boopbox/{{ device_id }}/error
+  - conditions:
+    - condition: template
+      value_template: '{{ slug in slug_map }}'
+    sequence:
+    - service: mqtt.publish
+      data:
+        topic: boopbox/{{ device_id }}/play
+        payload: '{{ {''v'': 1, ''boop'': {''id'': boop_id, ''slug'': slug}, ''url'': ((base | default('''', true)).rstrip(''/'')
+          ~ ''/local/boopbox/'' ~ slug_map[slug].file), ''title'': slug_map[slug].title, ''duration'': none, ''album'':
+          none, ''artist'': none} | to_json }}'
+    - service: input_text.set_value
+      target:
+        entity_id: input_text.boopbox_last_answer
+      data:
+        value: play {{ slug }} -> {{ slug_map[slug].file }} on boopbox/{{ device_id }}/play
+  default:
+  - service: mqtt.publish
+    data:
+      topic: boopbox/{{ device_id }}/error
+      payload: '{{ {''v'': 1, ''boop'': {''id'': boop_id, ''slug'': slug}, ''code'': ''unknown_tag'', ''message'':
+        ''no mapping for the booped tag''} | to_json }}'
+  - service: input_text.set_value
+    target:
+      entity_id: input_text.boopbox_last_answer
+    data:
+      value: error unknown_tag -> boopbox/{{ device_id }}/error
